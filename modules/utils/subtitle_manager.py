@@ -103,7 +103,7 @@ class WriteTXT(ResultWriter):
         self, result: Union[Dict, List[Segment]], file: TextIO, options: Optional[dict] = None, **kwargs
     ):
         for segment in result["segments"]:
-            print(segment["text"].strip(), file=file, flush=True)
+            print((segment.get("text") or "").strip(), file=file, flush=True)
 
     def to_segments(self, file_path: str):
         segments = []
@@ -380,7 +380,7 @@ class WriteTSV(ResultWriter):
         for segment in result["segments"]:
             print(round(1000 * segment["start"]), file=file, end="\t")
             print(round(1000 * segment["end"]), file=file, end="\t")
-            print(segment["text"].strip().replace("\t", " "), file=file, flush=True)
+            print((segment.get("text") or "").strip().replace("\t", " "), file=file, flush=True)
 
 
 class WriteJSON(ResultWriter):

@@ -19,9 +19,10 @@ logger = get_logger()
 
 load_dotenv()
 
-HF_TOKEN = os.environ.get("HF_TOKEN")
+HF_TOKEN = os.environ.get("HF_TOKEN") or ""
 GIGAAM_MODEL_ID = "ai-sage/GigaAM-v3"
 GIGAAM_REVISION = "e2e_rnnt"
+GIGAAM_SHORTFORM_LIMIT_SEC = 25.0
 
 
 class GigaAMInference(BaseTranscriptionPipeline):
@@ -59,40 +60,48 @@ class GigaAMInference(BaseTranscriptionPipeline):
         if self._gigaam_model is None or self.current_model_size != params.model_size:
             self.update_model(params.model_size, params.compute_type or "float32", progress)
 
-        progress(0, desc="Loading audio..")
+        self._report_progress(progress, progress_callback, 0.02, "Loading audio..")
         audio_path, cleanup_temp = self._audio_to_path(audio)
         if audio_path is None:
             return [Segment()], 0.0
 
         try:
-            if hasattr(self._gigaam_model, "transcribe_longform"):
-                utterances = self._gigaam_model.transcribe_longform(audio_path)
-                segments_result = []
-                for i, utt in enumerate(utterances):
-                    text = utt.get("transcription", "")
-                    boundaries = utt.get("boundaries", (0.0, 0.0))
-                    start_s, end_s = boundaries if len(boundaries) >= 2 else (0.0, 0.0)
-                    segments_result.append(Segment(
-                        id=i,
-                        start=start_s,
-                        end=end_s,
-                        text=text.strip() if text else None
-                    ))
-                    if progress_callback is not None and len(utterances) > 0:
-                        progress_callback((i + 1) / len(utterances))
-                    progress((i + 1) / max(len(utterances), 1), desc="Transcribing..")
+            duration = self._get_audio_duration(audio_path)
+            use_longform = (
+                hasattr(self._gigaam_model, "transcribe_longform")
+                and duration > GIGAAM_SHORTFORM_LIMIT_SEC
+            )
+            if use_longform:
+                segments_result = self._transcribe_longform_checked(
+                    audio_path, progress, progress_callback
+                )
             else:
-                text = self._gigaam_model.transcribe(audio_path)
-                if isinstance(text, str) and text.strip():
-                    segments_result = [Segment(start=0.0, end=0.0, text=text.strip())]
+                self._report_progress(progress, progress_callback, 0.15, "Transcribing..")
+                try:
+                    text = self._gigaam_model.transcribe(audio_path)
+                except ValueError as e:
+                    # Audio exceeded shortform limit, but duration detection failed.
+                    if "transcribe_longform" in str(e) and hasattr(
+                        self._gigaam_model, "transcribe_longform"
+                    ):
+                        segments_result = self._transcribe_longform_checked(
+                            audio_path, progress, progress_callback
+                        )
+                    else:
+                        raise
                 else:
-                    segments_result = [Segment()]
-                if progress_callback is not None:
-                    progress_callback(1.0)
-                progress(1.0, desc="Transcribing..")
+                    if isinstance(text, str) and text.strip():
+                        segments_result = [Segment(
+                            start=0.0,
+                            end=float(duration) if duration > 0 else 0.0,
+                            text=text.strip()
+                        )]
+                    else:
+                        segments_result = [Segment(text="")]
+                    self._report_progress(progress, progress_callback, 1.0, "Transcribing..")
         except Exception as e:
             logger.exception("GigaAM transcription failed: %s", e)
-            segments_result = [Segment()]
+            raise RuntimeError(f"GigaAM transcription failed: {e}") from e
         finally:
             if cleanup_temp and audio_path and os.path.exists(audio_path):
                 try:
@@ -102,6 +111,149 @@ class GigaAMInference(BaseTranscriptionPipeline):
 
         elapsed = time.time() - start_time
         return segments_result, elapsed
+
+    @staticmethod
+    def _report_progress(
+        progress: gr.Progress,
+        progress_callback: Optional[Callable],
+        value: float,
+        desc: str,
+    ) -> None:
+        value = min(max(float(value), 0.0), 1.0)
+        progress(value, desc=desc)
+        if progress_callback is not None:
+            progress_callback(value)
+
+    @staticmethod
+    def _get_audio_duration(audio_path: str) -> float:
+        try:
+            import soundfile as sf
+            info = sf.info(audio_path)
+            if info.duration and info.duration > 0:
+                return float(info.duration)
+        except Exception:
+            pass
+        try:
+            import torchaudio
+            waveform, sr = torchaudio.load(audio_path)
+            if sr > 0:
+                return float(waveform.shape[-1]) / float(sr)
+        except Exception:
+            pass
+        return 0.0
+
+    def _ensure_hf_token_for_longform(self) -> str:
+        token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or HF_TOKEN
+        if not token:
+            raise RuntimeError(
+                "Для длинных аудио (>25с) GigaAM нужен HF_TOKEN с доступом к "
+                "pyannote/segmentation-3.0. Примите условия на "
+                "https://huggingface.co/pyannote/segmentation-3.0 и передайте "
+                "токен через .env или: docker run -e HF_TOKEN=hf_xxx ..."
+            )
+        os.environ["HF_TOKEN"] = token
+        os.environ.setdefault("HUGGINGFACE_HUB_TOKEN", token)
+        return token
+
+    def _transcribe_longform_checked(
+        self,
+        audio_path: str,
+        progress: gr.Progress,
+        progress_callback: Optional[Callable],
+    ) -> List[Segment]:
+        self._ensure_hf_token_for_longform()
+        return self._transcribe_longform_with_progress(
+            audio_path, progress, progress_callback
+        )
+
+    def _transcribe_longform_with_progress(
+        self,
+        audio_path: str,
+        progress: gr.Progress,
+        progress_callback: Optional[Callable],
+    ) -> List[Segment]:
+        """
+        Mirror GigaAM transcribe_longform, but report Gradio progress per segment.
+        The upstream API only returns after all segments are done, so a direct call
+        leaves the UI stuck at 0%.
+        """
+        import sys
+        import torch
+
+        self._report_progress(progress, progress_callback, 0.05, "Segmenting audio..")
+
+        mod = sys.modules.get(type(self._gigaam_model).__module__)
+        segment_audio_file = getattr(mod, "segment_audio_file", None) if mod else None
+        sample_rate = getattr(mod, "SAMPLE_RATE", 16000) if mod else 16000
+        inner = getattr(self._gigaam_model, "model", None)
+
+        if segment_audio_file is None or inner is None:
+            # Fallback: black-box longform without mid-progress.
+            self._report_progress(progress, progress_callback, 0.2, "Transcribing..")
+            utterances = self._gigaam_model.transcribe_longform(audio_path)
+            return self._utterances_to_segments(utterances, progress, progress_callback)
+
+        device = getattr(inner, "_device", next(self._gigaam_model.parameters()).device)
+        dtype = getattr(inner, "_dtype", next(self._gigaam_model.parameters()).dtype)
+        segments, boundaries = segment_audio_file(
+            audio_path,
+            sample_rate,
+            device=device,
+        )
+
+        total = max(len(segments), 1)
+        segments_result: List[Segment] = []
+        for i, (segment, segment_boundaries) in enumerate(zip(segments, boundaries)):
+            wav = segment.to(device).unsqueeze(0).to(dtype)
+            length = torch.full([1], wav.shape[-1], device=device)
+            encoded, encoded_len = inner.forward(wav, length)
+            text = inner.decoding.decode(inner.head, encoded, encoded_len)[0]
+            start_s, end_s = (
+                segment_boundaries if len(segment_boundaries) >= 2 else (0.0, 0.0)
+            )
+            segments_result.append(Segment(
+                id=i,
+                start=float(start_s),
+                end=float(end_s),
+                text=text.strip() if isinstance(text, str) and text.strip() else "",
+            ))
+            # Keep a small headroom for the final "Finished." step in the pipeline.
+            progress_n = 0.1 + 0.85 * ((i + 1) / total)
+            self._report_progress(
+                progress,
+                progress_callback,
+                progress_n,
+                f"Transcribing.. ({i + 1}/{total})",
+            )
+
+        self._report_progress(progress, progress_callback, 0.95, "Transcribing..")
+        return segments_result
+
+    def _utterances_to_segments(
+        self,
+        utterances,
+        progress: gr.Progress,
+        progress_callback: Optional[Callable],
+    ) -> List[Segment]:
+        segments_result: List[Segment] = []
+        total = max(len(utterances), 1)
+        for i, utt in enumerate(utterances):
+            text = utt.get("transcription", "") if isinstance(utt, dict) else ""
+            boundaries = utt.get("boundaries", (0.0, 0.0)) if isinstance(utt, dict) else (0.0, 0.0)
+            start_s, end_s = boundaries if len(boundaries) >= 2 else (0.0, 0.0)
+            segments_result.append(Segment(
+                id=i,
+                start=float(start_s),
+                end=float(end_s),
+                text=text.strip() if text else "",
+            ))
+            self._report_progress(
+                progress,
+                progress_callback,
+                (i + 1) / total,
+                f"Transcribing.. ({i + 1}/{total})",
+            )
+        return segments_result
 
     def _audio_to_path(self, audio: Union[str, BinaryIO, np.ndarray]) -> Tuple[Optional[str], bool]:
         """Convert audio input to a file path for GigaAM (it expects path). Returns (path, cleanup_temp)."""
@@ -136,9 +288,10 @@ class GigaAMInference(BaseTranscriptionPipeline):
         try:
             from transformers import AutoModel
             import torch
-            # GigaAM longform/VAD pipeline ожидает HF_TOKEN; ставим безопасное
-            # значение по умолчанию, если пользователь явно не задал токен.
-            os.environ.setdefault("HF_TOKEN", HF_TOKEN)
+            # GigaAM longform/VAD pipeline ожидает HF_TOKEN как строку;
+            # пустое значение допустимо, если токен не задан.
+            if "HF_TOKEN" not in os.environ:
+                os.environ["HF_TOKEN"] = HF_TOKEN
             device = "cuda" if torch.cuda.is_available() else "cpu"
             self._gigaam_model = AutoModel.from_pretrained(
                 GIGAAM_MODEL_ID,
@@ -149,6 +302,7 @@ class GigaAMInference(BaseTranscriptionPipeline):
             self._gigaam_model.eval()
             self.current_model_size = GIGAAM_MODEL_ID
             self.current_compute_type = compute_type
+            progress(0.2, desc="GigaAM-v3 loaded")
             logger.info("GigaAM-v3 loaded successfully.")
         except Exception as e:
             logger.exception("Failed to load GigaAM-v3: %s", e)
