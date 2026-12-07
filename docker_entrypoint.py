@@ -113,7 +113,7 @@ def main() -> int:
         "--ssl_keyfile", key_file,
         "--ssl_verify", "False",
     ]
-    print("Open UI:")
+    print("Open UI (inside container; host may remap the port):")
     for host in hosts:
         print(f"  https://{host}:7860")
     os.execvp(cmd[0], cmd)

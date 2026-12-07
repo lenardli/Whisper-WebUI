@@ -18,19 +18,25 @@ if [ -z "${HF_TOKEN:-}" ]; then
   echo "Then: export HF_TOKEN=hf_xxx  OR  put HF_TOKEN=hf_xxx into ./.env"
 fi
 
-# GPU passthrough without CDI (Podman CDI nvidia.com/gpu=all is unreliable here).
+# Prefer --gpus all (mounts libcuda + driver userspace). Raw --device alone
+# exposes /dev/nvidia* but torch still fails with "Found no NVIDIA driver".
 GPU_ARGS=()
 if [ -e /dev/nvidia0 ]; then
-  echo "Passing host NVIDIA devices into the container"
-  GPU_ARGS=(
-    --device /dev/nvidiactl
-    --device /dev/nvidia-uvm
-    --security-opt=label=disable
-  )
-  [ -e /dev/nvidia-uvm-tools ] && GPU_ARGS+=(--device /dev/nvidia-uvm-tools)
-  for dev in /dev/nvidia[0-9]*; do
-    [ -e "$dev" ] && GPU_ARGS+=(--device "$dev")
-  done
+  if sudo docker run --help 2>/dev/null | grep -q -- '--gpus'; then
+    echo "Using Docker --gpus all"
+    GPU_ARGS=(--gpus all)
+  else
+    echo "Passing host NVIDIA devices into the container (fallback)"
+    GPU_ARGS=(
+      --device /dev/nvidiactl
+      --device /dev/nvidia-uvm
+      --security-opt=label=disable
+    )
+    [ -e /dev/nvidia-uvm-tools ] && GPU_ARGS+=(--device /dev/nvidia-uvm-tools)
+    for dev in /dev/nvidia[0-9]*; do
+      [ -e "$dev" ] && GPU_ARGS+=(--device "$dev")
+    done
+  fi
 else
   echo "Warning: /dev/nvidia0 not found. Container will run on CPU."
 fi
@@ -71,8 +77,9 @@ echo "SSL_HOST=${SSL_HOST}"
 # Rebuild when Dockerfile/app code changes. Comment out for faster restarts.
 sudo docker build -t whisper-giga-app .
 sudo docker rm -f whisper-container 2>/dev/null || true
+# Publish host:7861 -> container:7860 (Gradio listens on 7860 inside).
 sudo docker run -dit \
-  -p 7860:7860 \
+  -p 7861:7860 \
   --name whisper-container \
   "${GPU_ARGS[@]}" \
   -e NVIDIA_VISIBLE_DEVICES=all \
@@ -88,6 +95,6 @@ sudo docker run -dit \
 echo "UI:"
 IFS=',' read -r -a _ssl_hosts <<< "${SSL_HOST}"
 for host in "${_ssl_hosts[@]}"; do
-  echo "  https://${host}:7860"
+  echo "  https://${host}:7861"
 done
 

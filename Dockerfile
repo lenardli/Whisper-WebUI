@@ -28,7 +28,8 @@ RUN sed -i '76s/weights_only=weights_only,/weights_only=False,/' /usr/local/lib/
 VOLUME [ "/Whisper-WebUI/models" ]
 VOLUME [ "/Whisper-WebUI/outputs" ]
 
-ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/dist-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/dist-packages/nvidia/cudnn/lib
+# Keep any paths injected by NVIDIA Container Toolkit at runtime.
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/dist-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/dist-packages/nvidia/cudnn/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 
 # Certificate SAN is built at startup from SSL_HOST (set by docker-start.sh).
 ENTRYPOINT [ "python3", "docker_entrypoint.py"]

@@ -150,7 +150,7 @@ class BaseTranscriptionPipeline(ABC):
         origin_audio = deepcopy(audio)
 
         if vad_params.vad_filter:
-            progress(0, desc="Filtering silent parts from audio..")
+            progress(0.05, desc="Filtering silent parts from audio..")
             vad_options = VadOptions(
                 threshold=vad_params.threshold,
                 min_speech_duration_ms=vad_params.min_speech_duration_ms,
@@ -339,7 +339,7 @@ class BaseTranscriptionPipeline(ABC):
                 "highlight_words": True if params.whisper.word_timestamps else False
             }
 
-            progress(0, desc="Loading Audio..")
+            progress(0.05, desc="Loading Audio..")
             transcribed_segments, time_for_task = self.run(
                 mic_audio,
                 progress,
@@ -402,7 +402,7 @@ class BaseTranscriptionPipeline(ABC):
                 "highlight_words": True if params.whisper.word_timestamps else False
             }
 
-            progress(0, desc="Loading Audio from Youtube..")
+            progress(0.05, desc="Loading Audio from Youtube..")
             yt = get_ytdata(youtube_link)
             audio = get_ytaudio(yt)
 
@@ -458,7 +458,7 @@ class BaseTranscriptionPipeline(ABC):
                 "highlight_words": True if params.whisper.word_timestamps else False
             }
 
-            progress(0, desc="Loading Audio from Rutube..")
+            progress(0.05, desc="Loading Audio from Rutube..")
             audio = get_rutube_audio(rutube_link)
             if not audio or not os.path.isfile(audio):
                 raise RuntimeError("Failed to get audio from Rutube link")

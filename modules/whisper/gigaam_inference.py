@@ -60,12 +60,14 @@ class GigaAMInference(BaseTranscriptionPipeline):
         if self._gigaam_model is None or self.current_model_size != params.model_size:
             self.update_model(params.model_size, params.compute_type or "float32", progress)
 
-        self._report_progress(progress, progress_callback, 0.02, "Loading audio..")
+        # Avoid progress(0)/near-zero: Gradio keeps showing 0% for the whole blocking load.
+        self._report_progress(progress, progress_callback, 0.05, "Loading audio..")
         audio_path, cleanup_temp = self._audio_to_path(audio)
         if audio_path is None:
             return [Segment()], 0.0
 
         try:
+            self._report_progress(progress, progress_callback, 0.08, "Reading audio duration..")
             duration = self._get_audio_duration(audio_path)
             use_longform = (
                 hasattr(self._gigaam_model, "transcribe_longform")
@@ -180,7 +182,7 @@ class GigaAMInference(BaseTranscriptionPipeline):
         import sys
         import torch
 
-        self._report_progress(progress, progress_callback, 0.05, "Segmenting audio..")
+        self._report_progress(progress, progress_callback, 0.1, "Segmenting audio..")
 
         mod = sys.modules.get(type(self._gigaam_model).__module__)
         segment_audio_file = getattr(mod, "segment_audio_file", None) if mod else None
@@ -195,10 +197,18 @@ class GigaAMInference(BaseTranscriptionPipeline):
 
         device = getattr(inner, "_device", next(self._gigaam_model.parameters()).device)
         dtype = getattr(inner, "_dtype", next(self._gigaam_model.parameters()).dtype)
+        # VAD/segmentation can take a long time; keep desc distinct from "Loading audio".
+        self._report_progress(progress, progress_callback, 0.12, "Segmenting audio (VAD)..")
         segments, boundaries = segment_audio_file(
             audio_path,
             sample_rate,
             device=device,
+        )
+        self._report_progress(
+            progress,
+            progress_callback,
+            0.2,
+            f"Segmented into {len(segments)} parts..",
         )
 
         total = max(len(segments), 1)
@@ -281,29 +291,58 @@ class GigaAMInference(BaseTranscriptionPipeline):
     def update_model(self,
                      model_size: str,
                      compute_type: str,
-                     progress: gr.Progress = gr.Progress()):
+                     progress: gr.Progress = gr.Progress(track_tqdm=True)):
         if model_size != GIGAAM_MODEL_ID:
             return
-        progress(0, desc="Loading GigaAM-v3..")
         try:
+            from concurrent.futures import ThreadPoolExecutor
+            from huggingface_hub import snapshot_download
             from transformers import AutoModel
             import torch
+
             # GigaAM longform/VAD pipeline ожидает HF_TOKEN как строку;
             # пустое значение допустимо, если токен не задан.
             if "HF_TOKEN" not in os.environ:
                 os.environ["HF_TOKEN"] = HF_TOKEN
             device = "cuda" if torch.cuda.is_available() else "cpu"
-            self._gigaam_model = AutoModel.from_pretrained(
-                GIGAAM_MODEL_ID,
+
+            # Stage 1: ensure weights are in HF cache (tqdm tracked when downloading).
+            progress(0.1, desc="Downloading / verifying GigaAM-v3..")
+            snapshot_download(
+                repo_id=GIGAAM_MODEL_ID,
                 revision=GIGAAM_REVISION,
-                trust_remote_code=True,
-            ).to(device)
+                token=os.environ.get("HF_TOKEN") or None,
+            )
+
+            # Stage 2: load into memory. from_pretrained blocks with no callbacks when
+            # cached, so pulse progress from this Gradio worker thread while it runs.
+            progress(0.35, desc="Loading GigaAM-v3 into memory..")
+
+            def _load():
+                return AutoModel.from_pretrained(
+                    GIGAAM_MODEL_ID,
+                    revision=GIGAAM_REVISION,
+                    trust_remote_code=True,
+                )
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(_load)
+                pulse = 0.35
+                while not future.done():
+                    pulse = min(pulse + 0.03, 0.75)
+                    progress(pulse, desc=f"Loading GigaAM-v3 into memory.. ({int(pulse * 100)}%)")
+                    # Short sleeps so the UI can refresh; load continues in the worker.
+                    time.sleep(0.8)
+                model = future.result()
+
+            progress(0.8, desc=f"Moving GigaAM-v3 to {device}..")
+            self._gigaam_model = model.to(device)
             self._gigaam_model = self._gigaam_model.float()
             self._gigaam_model.eval()
             self.current_model_size = GIGAAM_MODEL_ID
             self.current_compute_type = compute_type
-            progress(0.2, desc="GigaAM-v3 loaded")
-            logger.info("GigaAM-v3 loaded successfully.")
+            progress(0.95, desc="GigaAM-v3 loaded")
+            logger.info("GigaAM-v3 loaded successfully on %s.", device)
         except Exception as e:
             logger.exception("Failed to load GigaAM-v3: %s", e)
             raise RuntimeError(f"Failed to load GigaAM-v3: {e}") from e
