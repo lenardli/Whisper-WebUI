@@ -77,9 +77,9 @@ echo "SSL_HOST=${SSL_HOST}"
 # Rebuild when Dockerfile/app code changes. Comment out for faster restarts.
 sudo docker build -t whisper-giga-app .
 sudo docker rm -f whisper-container 2>/dev/null || true
-# Publish host:7861 -> container:7860 (Gradio listens on 7860 inside).
+# Publish host:7860 -> container:7860 (Gradio listens on 7860 inside).
 sudo docker run -dit \
-  -p 7861:7860 \
+  -p 7860:7860 \
   --name whisper-container \
   "${GPU_ARGS[@]}" \
   -e NVIDIA_VISIBLE_DEVICES=all \
@@ -95,6 +95,6 @@ sudo docker run -dit \
 echo "UI:"
 IFS=',' read -r -a _ssl_hosts <<< "${SSL_HOST}"
 for host in "${_ssl_hosts[@]}"; do
-  echo "  https://${host}:7861"
+  echo "  https://${host}:7860"
 done
 
