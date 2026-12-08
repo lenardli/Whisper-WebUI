@@ -5,6 +5,7 @@ import subprocess
 import shutil
 import time
 import uuid
+import threading
 from typing import Optional
 import gradio as gr
 from gradio_i18n import Translate, gettext as _
@@ -79,6 +80,35 @@ class App:
         self.default_params = load_yaml(DEFAULT_PARAMETERS_CONFIG_PATH)
         logger.info(f"Use \"{self.args.whisper_type}\" implementation\n"
                     f"Device \"{self.whisper_inf.device}\" is detected")
+        # Realtime: load default model in background so users never press "Load".
+        self._rt_model_status = "Loading realtime model…"
+        self._start_realtime_model_preload(
+            self.default_params.get("whisper", {}).get("model_size") or "large-v2"
+        )
+
+    def _start_realtime_model_preload(self, model_size: str) -> None:
+        """Warm ASR weights once at startup / on model change (non-blocking)."""
+
+        def _worker(size: str = model_size) -> None:
+            self._rt_model_status = f"Loading realtime model: {size}…"
+            logger.info("Realtime model preload started: %s", size)
+            try:
+                self._rt_model_status = self.whisper_inf.preload_realtime_model(size)
+                logger.info("Realtime model preload done: %s", self._rt_model_status)
+            except Exception as e:
+                self._rt_model_status = f"Realtime model load failed: {e}"
+                logger.exception("Realtime model preload failed: %s", e)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def get_realtime_model_status(self) -> str:
+        return self._rt_model_status
+
+    def on_realtime_model_change(self, model_size: str) -> str:
+        """Dropdown change → preload new weights; status updates immediately."""
+        size = (model_size or "").strip() or "large-v2"
+        self._start_realtime_model_preload(size)
+        return self._rt_model_status
 
     def create_pipeline_inputs(self):
         whisper_params = self.default_params["whisper"]
@@ -214,9 +244,105 @@ class App:
                                              outputs=[img_thumbnail, tb_title, tb_description])
 
                     with gr.TabItem(_("Mic")):  # tab3
+                        # Keep BOTH sections always mounted. Hiding the streaming Audio in
+                        # visible=False Group makes Gradio fall back to "send on Stop" recording.
+                        gr.Markdown("### В реальном времени")
+                        mic_stream_state = gr.State(None)
                         with gr.Row():
-                            mic_input = gr.Microphone(label=_("Record with Mic"), type="filepath", interactive=True,
-                                                      show_download_button=True)
+                            dd_model_rt = gr.Dropdown(
+                                choices=self.whisper_inf.available_models,
+                                value=self.default_params["whisper"]["model_size"],
+                                label=_("Model"),
+                                allow_custom_value=True,
+                            )
+                            dd_lang_rt = gr.Dropdown(
+                                choices=self.whisper_inf.available_langs + [AUTOMATIC_DETECTION],
+                                value=(
+                                    AUTOMATIC_DETECTION
+                                    if self.default_params["whisper"]["lang"] == AUTOMATIC_DETECTION.unwrap()
+                                    else self.default_params["whisper"]["lang"]
+                                ),
+                                label=_("Language"),
+                            )
+                            cb_translate_rt = gr.Checkbox(
+                                value=self.default_params["whisper"]["is_translate"],
+                                label=_("Translate to English?"),
+                            )
+                        with gr.Row():
+                            tb_rt_status = gr.Textbox(
+                                label=_("Realtime model status"),
+                                value=self._rt_model_status,
+                                interactive=False,
+                            )
+                        with gr.Row():
+                            # streaming=True required for chunked mic. Hide Gradio waveform
+                            # (noise-floor paint) and StreamingBar via CSS on #mic_realtime.
+                            mic_stream = gr.Audio(
+                                sources=["microphone"],
+                                streaming=True,
+                                type="numpy",
+                                label=_("Live Microphone"),
+                                interactive=True,
+                                show_download_button=False,
+                                elem_id="mic_realtime",
+                                waveform_options=gr.WaveformOptions(
+                                    show_recording_waveform=False,
+                                ),
+                            )
+                        with gr.Row():
+                            tb_live = gr.Textbox(
+                                label=_("Live Transcription"),
+                                lines=8,
+                                interactive=False,
+                            )
+                        with gr.Row():
+                            btn_clear_live = gr.Button(_("Clear Live Transcript"))
+
+                        # Model loads at server start + again when dropdown changes.
+                        dd_model_rt.change(
+                            fn=self.on_realtime_model_change,
+                            inputs=[dd_model_rt],
+                            outputs=[tb_rt_status],
+                        )
+                        self.app.load(
+                            fn=self.get_realtime_model_status,
+                            inputs=None,
+                            outputs=[tb_rt_status],
+                        )
+                        # Poll so "Loading…" flips to "Model ready" without a page refresh.
+                        gr.Timer(2.0).tick(
+                            fn=self.get_realtime_model_status,
+                            outputs=[tb_rt_status],
+                        )
+                        mic_stream.stream(
+                            fn=self.whisper_inf.transcribe_mic_realtime,
+                            inputs=[
+                                mic_stream,
+                                mic_stream_state,
+                                dd_model_rt,
+                                dd_lang_rt,
+                                cb_translate_rt,
+                            ],
+                            outputs=[mic_stream_state, tb_live],
+                            stream_every=0.5,
+                            time_limit=600,
+                            show_progress="hidden",
+                            concurrency_limit=8,
+                        )
+                        btn_clear_live.click(
+                            fn=self.whisper_inf.clear_realtime_transcript,
+                            inputs=[mic_stream_state],
+                            outputs=[mic_stream_state, tb_live],
+                        )
+
+                        gr.Markdown("### Запись")
+                        with gr.Row():
+                            mic_input = gr.Microphone(
+                                label=_("Record with Mic"),
+                                type="filepath",
+                                interactive=True,
+                                show_download_button=True,
+                            )
 
                         pipeline_params, dd_file_format, cb_timestamp = self.create_pipeline_inputs()
 
@@ -224,7 +350,11 @@ class App:
                             btn_run = gr.Button(_("GENERATE SUBTITLE FILE"), variant="primary")
                         with gr.Row():
                             tb_indicator = gr.Textbox(label=_("Output"), scale=5)
-                            files_subtitles = gr.Files(label=_("Downloadable output file"), scale=3, interactive=False)
+                            files_subtitles = gr.Files(
+                                label=_("Downloadable output file"),
+                                scale=3,
+                                interactive=False,
+                            )
                             btn_openfolder = gr.DownloadButton(
                                 value=App.first_file_for_download,
                                 inputs=[files_subtitles],
@@ -233,10 +363,11 @@ class App:
                             )
 
                         params = [mic_input, dd_file_format, cb_timestamp]
-
-                        btn_run.click(fn=self.whisper_inf.transcribe_mic,
-                                      inputs=params + pipeline_params,
-                                      outputs=[tb_indicator, files_subtitles])
+                        btn_run.click(
+                            fn=self.whisper_inf.transcribe_mic,
+                            inputs=params + pipeline_params,
+                            outputs=[tb_indicator, files_subtitles],
+                        )
 
                     with gr.TabItem(_("T2T Translation")):  # tab 4
                         with gr.Row():
@@ -357,8 +488,10 @@ class App:
 
         # Launch the app with optional gradio settings
         args = self.args
+        # Allow several realtime mic streams + other tabs without starving the queue.
         self.app.queue(
-            api_open=args.api_open
+            api_open=args.api_open,
+            default_concurrency_limit=8,
         ).launch(
             share=args.share,
             server_name=args.server_name,

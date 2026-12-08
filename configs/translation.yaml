@@ -42,6 +42,14 @@ en:
   Rutube Description: Rutube Description
   Record with Mic: Record with Mic
   Mic: Mic
+  Recorded: Recorded
+  Realtime: Realtime
+  Microphone mode: Microphone mode
+  Live Microphone: Live Microphone
+  Live Transcription: Live Transcription
+  Clear Live Transcript: Clear Live Transcript
+  Realtime model status: Realtime model status
+  Speak into the microphone — transcription appears as you talk.: Speak into the microphone — transcription appears as you talk.
   Upload Subtitle Files to translate here: Upload Subtitle Files to translate here
   Your Auth Key (API KEY): Your Auth Key (API KEY)
   Source Language: Source Language
@@ -581,8 +589,16 @@ ru:
   Rutube Thumbnail: Превью Rutube
   Rutube Title: Название Rutube
   Rutube Description: Описание Rutube
-  Record with Mic: Записать с микрофона
+  Record with Mic: Микрофон
   Mic: Микрофон
+  Recorded: Запись
+  Realtime: В реальном времени
+  Microphone mode: Режим микрофона
+  Live Microphone: Микрофон
+  Live Transcription: Живая транскрипция
+  Clear Live Transcript: Очистить
+  Realtime model status: Статус модели (realtime)
+  Speak into the microphone — transcription appears as you talk.: Говорите в микрофон — текст появляется по мере речи.
   Upload Subtitle Files to translate here: Загрузите файлы субтитров для перевода
     здесь
   Your Auth Key (API KEY): Ваш Auth Key (API KEY)

@@ -10,10 +10,14 @@ from modules.utils.logger import get_logger
 logger = get_logger()
 
 
-def validate_audio(audio: Optional[str] = None):
+def validate_audio(audio: Optional[Union[str, np.ndarray]] = None):
     """Validate audio file and check if it's corrupted"""
     if isinstance(audio, np.ndarray):
         return True
+
+    if audio is None or not isinstance(audio, (str, bytes, os.PathLike)) or not str(audio).strip():
+        logger.info("No audio input provided.")
+        return False
 
     if not os.path.exists(audio):
         logger.info(f"The file {audio} does not exist. Please check the path.")

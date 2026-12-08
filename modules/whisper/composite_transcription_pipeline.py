@@ -117,6 +117,31 @@ class CompositeTranscriptionPipeline(BaseTranscriptionPipeline):
             mic_audio, file_format, add_timestamp, progress, *pipeline_params
         )
 
+    def preload_realtime_model(self, model_size: str, progress: gr.Progress = gr.Progress(track_tqdm=True)) -> str:
+        if model_size == GIGAAM_MODEL_ID:
+            return self.gigaam_inf.preload_realtime_model(model_size, progress)
+        return self.faster_whisper_inf.preload_realtime_model(model_size, progress)
+
+    def clear_realtime_transcript(self, stream_state=None):
+        # Sessions are shared on BaseTranscriptionPipeline; one drop is enough.
+        return self.faster_whisper_inf.clear_realtime_transcript(stream_state)
+
+    def transcribe_mic_realtime(
+        self,
+        new_chunk,
+        stream_state,
+        model_size: str = "large-v2",
+        lang=None,
+        is_translate: bool = False,
+    ):
+        if model_size == GIGAAM_MODEL_ID:
+            return self.gigaam_inf.transcribe_mic_realtime(
+                new_chunk, stream_state, model_size, lang, is_translate
+            )
+        return self.faster_whisper_inf.transcribe_mic_realtime(
+            new_chunk, stream_state, model_size, lang, is_translate
+        )
+
     def transcribe_youtube(self,
                            youtube_link: str,
                            file_format: str = "SRT",

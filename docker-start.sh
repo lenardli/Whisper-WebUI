@@ -87,6 +87,8 @@ sudo docker run -dit \
   -e HF_TOKEN="${HF_TOKEN:-}" \
   -e HUGGINGFACE_HUB_TOKEN="${HF_TOKEN:-}" \
   -e SSL_HOST="${SSL_HOST}" \
+  -e WHISPER_RT_MAX_PARALLEL="${WHISPER_RT_MAX_PARALLEL:-1}" \
+  -e WHISPER_RT_SESSION_TTL="${WHISPER_RT_SESSION_TTL:-1800}" \
   -v ./outputs/:/Whisper-WebUI/outputs \
   -v ./models/:/Whisper-WebUI/models \
   -v ./configs/:/Whisper-WebUI/configs \

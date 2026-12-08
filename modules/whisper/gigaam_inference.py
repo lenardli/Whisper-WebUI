@@ -80,7 +80,7 @@ class GigaAMInference(BaseTranscriptionPipeline):
             else:
                 self._report_progress(progress, progress_callback, 0.15, "Transcribing..")
                 try:
-                    text = self._gigaam_model.transcribe(audio_path)
+                    text = self._gigaam_infer(lambda: self._gigaam_model.transcribe(audio_path))
                 except ValueError as e:
                     # Audio exceeded shortform limit, but duration detection failed.
                     if "transcribe_longform" in str(e) and hasattr(
@@ -113,6 +113,20 @@ class GigaAMInference(BaseTranscriptionPipeline):
 
         elapsed = time.time() - start_time
         return segments_result, elapsed
+
+    @staticmethod
+    def _gigaam_infer(fn: Callable):
+        """
+        Run GigaAM under no_grad but outside torch.inference_mode.
+
+        Gradio / HF may leave inference_mode enabled; GigaAM rotary embeddings then
+        raise: "Inference tensors cannot be saved for backward".
+        """
+        import torch
+
+        with torch.inference_mode(False):
+            with torch.no_grad():
+                return fn()
 
     @staticmethod
     def _report_progress(
@@ -192,17 +206,21 @@ class GigaAMInference(BaseTranscriptionPipeline):
         if segment_audio_file is None or inner is None:
             # Fallback: black-box longform without mid-progress.
             self._report_progress(progress, progress_callback, 0.2, "Transcribing..")
-            utterances = self._gigaam_model.transcribe_longform(audio_path)
+            utterances = self._gigaam_infer(
+                lambda: self._gigaam_model.transcribe_longform(audio_path)
+            )
             return self._utterances_to_segments(utterances, progress, progress_callback)
 
         device = getattr(inner, "_device", next(self._gigaam_model.parameters()).device)
         dtype = getattr(inner, "_dtype", next(self._gigaam_model.parameters()).dtype)
         # VAD/segmentation can take a long time; keep desc distinct from "Loading audio".
         self._report_progress(progress, progress_callback, 0.12, "Segmenting audio (VAD)..")
-        segments, boundaries = segment_audio_file(
-            audio_path,
-            sample_rate,
-            device=device,
+        segments, boundaries = self._gigaam_infer(
+            lambda: segment_audio_file(
+                audio_path,
+                sample_rate,
+                device=device,
+            )
         )
         self._report_progress(
             progress,
@@ -214,10 +232,15 @@ class GigaAMInference(BaseTranscriptionPipeline):
         total = max(len(segments), 1)
         segments_result: List[Segment] = []
         for i, (segment, segment_boundaries) in enumerate(zip(segments, boundaries)):
-            wav = segment.to(device).unsqueeze(0).to(dtype)
-            length = torch.full([1], wav.shape[-1], device=device)
-            encoded, encoded_len = inner.forward(wav, length)
-            text = inner.decoding.decode(inner.head, encoded, encoded_len)[0]
+            # clone() → normal tensor (not inference tensor) before GigaAM forward.
+            wav = segment.detach().to(device=device, dtype=dtype).clone().unsqueeze(0)
+            length = torch.tensor([wav.shape[-1]], device=device, dtype=torch.long)
+
+            def _forward(w=wav, ln=length):
+                encoded, encoded_len = inner.forward(w, ln)
+                return inner.decoding.decode(inner.head, encoded, encoded_len)[0]
+
+            text = self._gigaam_infer(_forward)
             start_s, end_s = (
                 segment_boundaries if len(segment_boundaries) >= 2 else (0.0, 0.0)
             )
@@ -339,6 +362,8 @@ class GigaAMInference(BaseTranscriptionPipeline):
             self._gigaam_model = model.to(device)
             self._gigaam_model = self._gigaam_model.float()
             self._gigaam_model.eval()
+            for p in self._gigaam_model.parameters():
+                p.requires_grad_(False)
             self.current_model_size = GIGAAM_MODEL_ID
             self.current_compute_type = compute_type
             progress(0.95, desc="GigaAM-v3 loaded")

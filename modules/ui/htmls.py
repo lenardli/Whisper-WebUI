@@ -60,6 +60,20 @@ footer a {
 #md_project {
     display: none !important;
 }
+
+/* Realtime mic: hide Gradio StreamingBar (time_limit countdown strip). */
+#mic_realtime .streaming-bar {
+    display: none !important;
+}
+
+/* Realtime mic: hide leftover waveform / solid accent fill under Record. */
+#mic_realtime .waveform,
+#mic_realtime [data-testid^="waveform"],
+#mic_realtime .wave-form,
+#mic_realtime canvas {
+    display: none !important;
+    height: 0 !important;
+}
 """
 
 MARKDOWN = """
