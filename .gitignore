@@ -3,6 +3,8 @@
 *.mp4
 *.mp3
 **/.env*
+!.env.example
+!backend/configs/.env.example
 env/
 **/.idea/
 **/.pytest_cache/
@@ -12,3 +14,7 @@ outputs/
 models/
 modules/yt_tmp.wav
 configs/default_parameters.yaml
+certs/
+*.pem
+*.key
+cert.pem.host

@@ -9,7 +9,7 @@ WORKDIR /Whisper-WebUI
 
 COPY requirements.txt .
 
-RUN pip3 install -U -r requirements.txt --timeout 120
+RUN pip3 install --break-system-packages -U -r requirements.txt --timeout 120
 
 
 FROM debian:bookworm-slim AS runtime
@@ -23,13 +23,13 @@ WORKDIR /Whisper-WebUI
 COPY . .
 COPY --from=builder /usr/local /usr/local
 
-RUN openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes -subj "/C=US/ST=State/L=City/O=Organization/CN=whisper"
-
 RUN sed -i '76s/weights_only=weights_only,/weights_only=False,/' /usr/local/lib/python3.11/dist-packages/lightning_fabric/utilities/cloud_io.py
 
 VOLUME [ "/Whisper-WebUI/models" ]
 VOLUME [ "/Whisper-WebUI/outputs" ]
 
-ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/dist-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/dist-packages/nvidia/cudnn/lib
+# Keep any paths injected by NVIDIA Container Toolkit at runtime.
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/dist-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/dist-packages/nvidia/cudnn/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 
-ENTRYPOINT [ "python3", "app.py", "--server_name", "0.0.0.0", "--server_port", "7860", "--ssl_certfile", "cert.pem", "--ssl_keyfile", "key.pem", "--ssl_verify", "False"]
+# Certificate SAN is built at startup from SSL_HOST (set by docker-start.sh).
+ENTRYPOINT [ "python3", "docker_entrypoint.py"]

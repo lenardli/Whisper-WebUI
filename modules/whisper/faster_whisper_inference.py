@@ -74,6 +74,9 @@ class FasterWhisperInference(BaseTranscriptionPipeline):
         if params.model_size != self.current_model_size or self.model is None or self.current_compute_type != params.compute_type:
             self.update_model(params.model_size, params.compute_type, progress)
 
+        # faster-whisper returns a lazy generator: audio decode + first chunk run on
+        # the first iteration, so never leave the UI at progress(0) with "Loading audio".
+        progress(0.02, desc="Starting transcription..")
         segments, info = self.model.transcribe(
             audio=audio,
             language=params.lang,
@@ -104,11 +107,16 @@ class FasterWhisperInference(BaseTranscriptionPipeline):
             language_detection_segments=params.language_detection_segments,
             prompt_reset_on_temperature=params.prompt_reset_on_temperature,
         )
-        progress(0, desc="Loading audio..")
+        progress(0.05, desc="Transcribing..")
 
         segments_result = []
+        duration = float(getattr(info, "duration", 0) or 0)
         for segment in segments:
-            progress_n = segment.start / info.duration
+            # Use end (not start): first segment often starts at 0.0 and kept the bar at 0%.
+            if duration > 0:
+                progress_n = min(max(float(segment.end) / duration, 0.05), 0.99)
+            else:
+                progress_n = 0.5
             progress(progress_n, desc="Transcribing..")
             if progress_callback is not None:
                 progress_callback(progress_n)
